@@ -1,0 +1,109 @@
+name: COBOL Check Automation
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  cobol-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Node.js & Install Zowe CLI
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Zowe CLI
+        run: npm install -g @zowe/cli
+
+      - name: Configure Zowe CLI Profile
+        env:
+          ZOWE_USERNAME: ${{ secrets.ZOWE_USERNAME }}
+          ZOWE_PASSWORD: ${{ secrets.ZOWE_PASSWORD }}
+        run: |
+          cat <<EOF > zowe.config.json
+          {
+            "\$schema": "./zowe.schema.json",
+            "profiles": {
+              "zosmf": {
+                "type": "zosmf",
+                "properties": {
+                  "port": 10443
+                }
+              },
+              "ssh": {
+                "type": "ssh",
+                "properties": {
+                  "port": 22
+                }
+              },
+              "base": {
+                "type": "base",
+                "properties": {
+                  "host": "204.90.115.200",
+                  "rejectUnauthorized": false,
+                  "user": "${ZOWE_USERNAME}",
+                  "password": "${ZOWE_PASSWORD}"
+                }
+              }
+            },
+            "defaults": {
+              "zosmf": "zosmf",
+              "ssh": "ssh",
+              "base": "base"
+            }
+          }
+          EOF
+
+      - name: Setup Mainframe Environment and Upload COBOL Check
+        env:
+          ZOWE_USERNAME: ${{ secrets.ZOWE_USERNAME }}
+          ZOWE_PASSWORD: ${{ secrets.ZOWE_PASSWORD }}
+        run: |
+          chmod +x .github/scripts/zowe_operations.sh
+          .github/scripts/zowe_operations.sh
+
+      - name: Run COBOL Check on Mainframe
+        env:
+          ZOWE_USERNAME: ${{ secrets.ZOWE_USERNAME }}
+          ZOWE_PASSWORD: ${{ secrets.ZOWE_PASSWORD }}
+        run: |
+          LOWERCASE_USERNAME=$(echo "$ZOWE_USERNAME" | tr '[:upper:]' '[:lower:]')
+          zowe zos-uss issue ssh "chmod +x /z/${LOWERCASE_USERNAME}/cobolcheck/mainframe_operations.sh && /z/${LOWERCASE_USERNAME}/cobolcheck/mainframe_operations.sh ${ZOWE_USERNAME}"
+
+      - name: Submit and Verify JCL Jobs
+        env:
+          ZOWE_USERNAME: ${{ secrets.ZOWE_USERNAME }}
+          ZOWE_PASSWORD: ${{ secrets.ZOWE_PASSWORD }}
+        run: |
+          UPPERCASE_USERNAME=$(echo "$ZOWE_USERNAME" | tr '[:lower:]' '[:upper:]')
+          for program in NUMBERS EMPPAY DEPTPAY; do
+            echo "=========================================="
+            echo "Submitting ${UPPERCASE_USERNAME}.JCL(${program})"
+            echo "=========================================="
+            JOB_OUTPUT=$(zowe zos-jobs submit data-set "${UPPERCASE_USERNAME}.JCL(${program})" --wait-for-output --rfj)
+            RETCODE=$(echo "$JOB_OUTPUT" | jq -r '.data.retcode')
+            JOBID=$(echo "$JOB_OUTPUT" | jq -r '.data.jobid')
+            echo "Job ${JOBID} finished with retcode: ${RETCODE}"
+            zowe zos-jobs view all-spool-content "$JOBID"
+            if [ "$program" = "NUMBERS" ]; then
+              if [ "$RETCODE" != "CC 0000" ] && [ "$RETCODE" != "CC 0004" ]; then
+                echo "ERROR: Job ${program} failed with ${RETCODE}"
+                exit 1
+              fi
+            elif [ "$RETCODE" != "CC 0000" ]; then
+              echo "ERROR: Job ${program} failed with ${RETCODE}"
+              exit 1
+            fi
+          done
