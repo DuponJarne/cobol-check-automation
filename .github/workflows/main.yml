@@ -80,7 +80,19 @@ jobs:
           ZOWE_PASSWORD: ${{ secrets.ZOWE_PASSWORD }}
         run: |
           LOWERCASE_USERNAME=$(echo "$ZOWE_USERNAME" | tr '[:upper:]' '[:lower:]')
-          zowe zos-uss issue ssh "chmod +x /z/${LOWERCASE_USERNAME}/cobolcheck/mainframe_operations.sh && /z/${LOWERCASE_USERNAME}/cobolcheck/mainframe_operations.sh ${ZOWE_USERNAME}"
+          UPPERCASE_USERNAME=$(echo "$ZOWE_USERNAME" | tr '[:lower:]' '[:upper:]')
+          if zowe zos-uss issue ssh "chmod +x /z/${LOWERCASE_USERNAME}/cobolcheck/mainframe_operations.sh && /z/${LOWERCASE_USERNAME}/cobolcheck/mainframe_operations.sh ${ZOWE_USERNAME}"; then
+            echo "COBOL Check ran successfully on mainframe via SSH."
+          else
+            echo "SSH execution unavailable from runner; running COBOL Check locally and uploading generated test programs via z/OSMF..."
+            cd cobol-check
+            mkdir -p testruns
+            for program in NUMBERS EMPPAY DEPTPAY; do
+              echo "Running cobolcheck for $program..."
+              java -jar bin/cobol-check-0.2.19.jar -p "$program"
+              zowe zos-files upload file-to-data-set "testruns/CC##99.CBL" "${UPPERCASE_USERNAME}.CBL(${program})"
+            done
+          fi
 
       - name: Submit and Verify JCL Jobs
         env:
